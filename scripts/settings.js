@@ -1,9 +1,22 @@
 import { MODULE_ID, SETTINGS } from "./constants.js";
 import { GuiltyGearCompendiumMenu } from "./apps/guilty-gear-compendium-menu.js";
+import { refreshGmFogVisibility } from "./features/gm-fog-visibility.js";
 
 // dw-automation과 같은 관례: 모든 game.settings.register/registerMenu 호출을
 // 여기 한 곳에 모은다.
 export function registerSettings() {
+  // Client-scoped so each GM browser decides for itself; players never see it.
+  game.settings.register(MODULE_ID, SETTINGS.GM_HIDE_FOG_OUTSIDE_LAYER, {
+    name: "NOMALS_DW_HOMEBREW.Settings.GmHideFogOutsideLayer.Name",
+    hint: "NOMALS_DW_HOMEBREW.Settings.GmHideFogOutsideLayer.Hint",
+    scope: "client",
+    config: true,
+    restricted: true,
+    type: Boolean,
+    default: true,
+    onChange: () => refreshGmFogVisibility()
+  });
+
   game.settings.register(MODULE_ID, SETTINGS.ENABLE_GUILTY_GEAR_ASSISTANT, {
     name: "NOMALS_DW_HOMEBREW.Settings.EnableGuiltyGear.Name",
     hint: "NOMALS_DW_HOMEBREW.Settings.EnableGuiltyGear.Hint",

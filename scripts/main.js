@@ -5,6 +5,7 @@ import { registerParalysisStatusEffect, registerParalysisTokenMagicSync } from "
 import { registerPendingDamageBonusConsumer } from "./lib/pending-damage-bonus.js";
 import { registerSettingsTabs } from "./lib/settings-tabs.js";
 import { registerClassAutomationFeatures } from "./lib/class-automation.js";
+import { registerGmFogVisibility } from "./features/gm-fog-visibility.js";
 
 Hooks.once("init", () => {
   registerSettings();
@@ -45,3 +46,4 @@ registerGuiltyGearAttacks();
 registerPendingDamageBonusConsumer();
 registerParalysisTokenMagicSync();
 registerClassAutomationFeatures();
+registerGmFogVisibility();

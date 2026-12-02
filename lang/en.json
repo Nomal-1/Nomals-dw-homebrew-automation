@@ -40,6 +40,10 @@
         "Name": "Build Guilty Gear/Strive action compendium",
         "Label": "Build Actions",
         "Hint": "Creates or updates a world compendium containing the Guilty Gear/Strive action items."
+      },
+      "GmHideFogOutsideLayer": {
+        "Name": "GM: show fog only while using the fog tool",
+        "Hint": "With Simple Fog, the GM sees the fog only while the Simple Fog layer is active; otherwise the map is shown clearly. Players' fog is unaffected. Applies to this browser only."
       }
     },
     "GuiltyGear": {

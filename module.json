@@ -19,6 +19,14 @@
         }
       }
     ],
+    "recommends": [
+      {
+        "id": "simplefog",
+        "type": "module",
+        "compatibility": {},
+        "reason": "설치돼 있으면 'GM 화면에서 안개는 안개 도구를 쓸 때만 보이기' 기능이 작동합니다. 없어도 다른 기능은 그대로 동작합니다."
+      }
+    ],
     "requires": [
       {
         "id": "dw-automation",

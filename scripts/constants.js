@@ -16,5 +16,6 @@ export const SETTINGS = {
   GUILTY_GEAR_DEFEND_MOVE_NAMES: "guiltyGearDefendMoveNames",
   GAUGE_GAIN_MELEE_THRESHOLD: "gaugeGainMeleeThreshold",
   DRAGON_INSTALL_HP_PERCENT: "dragonInstallHpPercent",
-  GUILTY_GEAR_COMPENDIUM_MENU: "guiltyGearCompendiumMenu"
+  GUILTY_GEAR_COMPENDIUM_MENU: "guiltyGearCompendiumMenu",
+  GM_HIDE_FOG_OUTSIDE_LAYER: "gmHideFogOutsideLayer"
 };
