@@ -15,12 +15,13 @@
 //   관통 — 약점을 파악한 마법적 존재에게 방출하면 그 피해가 방어를 무시.
 //   ([분석]은 튜너와 별개의 독립 액션으로 따로 만든다.)
 //
-// 주문 시전 이후의 흐름(주문 고르기, 피해 굴림)은 dw-automation의 Cast a
-// Spell 자동화가 담당한다. 이 파일은 그 앞뒤(판정 보정, 결과 카드, 주문
-// 고르기 창)에서만 개입한다. 방출 추가 피해는 dw-automation이 다음 주문
-// 피해 굴림에 한 번 더하는 대기 보너스(pendingSpellEffectBonus)로 넘긴다.
+// 주문 시전 흐름(판정 전 주문 고르기, 피해 굴림)은 dw-automation의 Cast a
+// Spell 자동화가 담당하고, 이 파일은 그 공개 연결 지점(registerSpellCastHandler)
+// 으로만 끼어든다: 방출 중엔 마탄만 고르게 하고, 마탄이면 과열만큼 판정을
+// 깎고, 결과가 나오면 카운트·과열을 계산한다. 방출 추가 피해는 다음 주문
+// 피해 굴림에 한 번 더하는 대기 보너스(setPendingSpellEffectBonus)로 넘긴다.
 import { MODULE_ID, DW_AUTOMATION_MODULE_ID } from "../constants.js";
-import { getMoveCardInfo, announceActionApplied, getOrCreateTagsContainer, isMoveItemDisabled } from "../lib/dw-api.js";
+import { announceActionApplied, getOrCreateTagsContainer, isMoveItemDisabled } from "../lib/dw-api.js";
 
 export const TUNER_NAMES = ["앱솔랩스 튜너", "아케인셰이드 튜너"];
 const TUNER_FLAG = "arcaneTuner"; // 아이템 플래그: true면 이름과 무관하게 튜너로 본다
@@ -28,7 +29,6 @@ const POWERUP_PIERCING = "tunerPiercing";
 
 const COUNT_FLAG = "tunerCount";
 const HEAT_FLAG = "tunerHeat";
-const CONTEXT_FLAG = "tunerCastContext";
 
 const CONTEXT_TTL_MS = 3 * 60 * 1000;
 const DISCHARGE_OPTIONS = [2, 4, 6];
@@ -57,10 +57,6 @@ function dwAutomationList(settingKey, fallback) {
 function nameMatches(item, names) {
   const original = item?.flags?.babele?.originalName;
   return names.includes(item?.name) || (original != null && names.includes(original));
-}
-
-function titleMatches(title, originalTitle, names) {
-  return names.includes(title) || (originalTitle != null && names.includes(originalTitle));
 }
 
 function castNames() {
@@ -108,32 +104,27 @@ async function setState(actor, { count, heat }) {
   if (Object.keys(changes).length) await actor.update(changes);
 }
 
+// 방출 선택(튜너 클릭 → 주문 시전 판정)과 이번 마탄 시전의 처리 상태를
+// 굴린 사람 클라이언트의 메모리에 둔다. 판정·결과·피해 카드가 전부 같은
+// 클라이언트에서 이어지므로 액터 데이터에 쓸 필요가 없다.
+const contexts = new Map(); // actorId → { discharge, piercing, result, at, piercingApplied }
+
 function getContext(actor) {
-  const ctx = actor.getFlag(MODULE_ID, CONTEXT_FLAG);
+  const ctx = contexts.get(actor.id);
   if (!ctx) return null;
-  if (Date.now() - (Number(ctx.at) || 0) > CONTEXT_TTL_MS) return null;
+  if (Date.now() - ctx.at > CONTEXT_TTL_MS) {
+    contexts.delete(actor.id);
+    return null;
+  }
   return ctx;
 }
 
-// setFlag은 객체를 기존 값에 병합하므로, 이전 판정의 result/resolved 같은
-// 키가 남지 않도록 모든 키를 항상 명시해서 쓴다.
-const CONTEXT_DEFAULTS = {
-  discharge: 0,
-  piercing: false,
-  magic: false,
-  heatAtRoll: 0,
-  result: null,
-  resolved: false,
-  spellChosen: false,
-  piercingApplied: false
-};
-
-async function setContext(actor, ctx) {
-  await actor.setFlag(MODULE_ID, CONTEXT_FLAG, { ...CONTEXT_DEFAULTS, ...ctx, at: Date.now() });
+function setContext(actor, ctx) {
+  contexts.set(actor.id, { discharge: 0, piercing: false, result: null, piercingApplied: false, ...ctx, at: Date.now() });
 }
 
-async function clearContext(actor) {
-  if (actor.getFlag(MODULE_ID, CONTEXT_FLAG) !== undefined) await actor.unsetFlag(MODULE_ID, CONTEXT_FLAG);
+function clearContext(actor) {
+  contexts.delete(actor.id);
 }
 
 function powerUp(tuner, key) {
@@ -147,11 +138,6 @@ async function setSpellDamageBonus(actor, formula) {
   const fn = game.modules.get(DW_AUTOMATION_MODULE_ID)?.api?.setPendingSpellEffectBonus;
   if (typeof fn === "function") return fn(actor, formula, SPELL_BONUS_SOURCE);
   return actor.setFlag(DW_AUTOMATION_MODULE_ID, SPELL_BONUS_FLAG, { amount: formula, source: SPELL_BONUS_SOURCE });
-}
-
-async function clearOurSpellDamageBonus(actor) {
-  const pending = actor.getFlag(DW_AUTOMATION_MODULE_ID, SPELL_BONUS_FLAG);
-  if (pending?.source === SPELL_BONUS_SOURCE) await actor.unsetFlag(DW_AUTOMATION_MODULE_ID, SPELL_BONUS_FLAG);
 }
 
 // ---- 대화상자 ----
@@ -193,14 +179,6 @@ async function promptDischarge(actor, tuner) {
   return { n: Number(String(result).slice(1)), piercing: usePiercing };
 }
 
-async function promptIsMagicMissile(heat) {
-  return foundry.applications.api.DialogV2.confirm({
-    window: { title: "앱솔랩스 튜너 — 과열" },
-    content: `<p>과열 <b>${heat}</b>이 남아 있습니다. 이번 주문 시전이 <b>마탄</b>인가요?</p><p>예를 고르면 판정에 -${heat}을 받고, 판정 후 과열이 1 줄어듭니다.</p>`,
-    rejectClose: false
-  });
-}
-
 async function promptEditState(actor) {
   const count = getCount(actor);
   const heat = getHeat(actor);
@@ -222,7 +200,7 @@ async function promptEditState(actor) {
   if (result) await setState(actor, result);
 }
 
-// ---- 판정 직전 개입 (guilty-gear-attacks.js의 단일 wrapper에서 호출) ----
+// ---- 튜너 액션 클릭 = 방출 (guilty-gear-attacks.js의 단일 wrapper에서 호출) ----
 
 // 처리했으면 { handled: true, value }를, 아니면 { handled: false }를 돌려준다.
 export async function handleTunerRoll(item, wrapped, args) {
@@ -230,103 +208,84 @@ export async function handleTunerRoll(item, wrapped, args) {
   const actor = item.actor;
   if (!actor || item.type !== "move") return { handled: false };
   const tuner = getTunerItem(actor);
-  if (!tuner) return { handled: false };
+  if (!tuner || item.id !== tuner.id) return { handled: false };
 
-  // 1) 튜너 액션 클릭 = 방출
-  if (item.id === tuner.id) {
-    if (getCount(actor) < DISCHARGE_OPTIONS[0]) {
-      ui.notifications.warn(`${actor.name}: 잔류 마력이 부족합니다(방출에는 최소 ${DISCHARGE_OPTIONS[0]} 필요).`);
-      return { handled: true, value: undefined };
-    }
-    const castMove = findCastMove(actor);
-    if (!castMove) {
-      ui.notifications.warn(`${actor.name}: '주문 시전' 액션을 찾지 못했습니다.`);
-      return { handled: true, value: undefined };
-    }
-    const choice = await promptDischarge(actor, tuner);
-    if (!choice) return { handled: true, value: undefined };
-    await setContext(actor, { discharge: choice.n, piercing: choice.piercing, magic: true, heatAtRoll: getHeat(actor) });
+  if (getCount(actor) < DISCHARGE_OPTIONS[0]) {
+    ui.notifications.warn(`${actor.name}: 잔류 마력이 부족합니다(방출에는 최소 ${DISCHARGE_OPTIONS[0]} 필요).`);
+    return { handled: true, value: undefined };
+  }
+  const castMove = findCastMove(actor);
+  if (!castMove) {
+    ui.notifications.warn(`${actor.name}: '주문 시전' 액션을 찾지 못했습니다.`);
+    return { handled: true, value: undefined };
+  }
+  const choice = await promptDischarge(actor, tuner);
+  if (!choice) return { handled: true, value: undefined };
+
+  setContext(actor, { discharge: choice.n, piercing: choice.piercing });
+  try {
     return { handled: true, value: await castMove.roll() };
+  } finally {
+    // 주문 고르기에서 취소하면 판정 없이 끝난다 — 방출도 없던 일로 한다.
+    const ctx = getContext(actor);
+    if (ctx && !ctx.result) clearContext(actor);
   }
-
-  // 2) 주문 시전: 마탄이면 과열 페널티
-  if (nameMatches(item, castNames())) {
-    let ctx = getContext(actor);
-    const heat = getHeat(actor);
-    if (!ctx || !ctx.discharge || ctx.resolved) {
-      let magic = false;
-      if (heat > 0) magic = !!(await promptIsMagicMissile(heat));
-      ctx = { discharge: 0, piercing: false, magic, heatAtRoll: heat };
-      await setContext(actor, ctx);
-    } else if (ctx.heatAtRoll !== heat) {
-      ctx = { ...ctx, heatAtRoll: heat };
-      await setContext(actor, ctx);
-    }
-
-    if (ctx.magic && heat > 0) {
-      const original = item.system.rollMod;
-      item.system.rollMod = (Number(original) || 0) - heat;
-      try {
-        return { handled: true, value: await wrapped(...args) };
-      } finally {
-        item.system.rollMod = original;
-      }
-    }
-    return { handled: false };
-  }
-
-  return { handled: false };
 }
 
-// ---- 판정 결과 카드 ----
+// ---- dw-automation 주문 시전 흐름에 끼어들기 (registerSpellCastHandler) ----
 
-async function onCastResult(actor, tuner, result) {
-  const ctx = getContext(actor);
-  if (!ctx || ctx.resolved) return;
+const spellCastHandler = {
+  // 방출 중이면 마탄만 고를 수 있다
+  filterSpells({ actor, spells }) {
+    if (!getTunerItem(actor)) return undefined;
+    const ctx = getContext(actor);
+    if (!ctx?.discharge || ctx.result) return undefined;
+    return spells.filter((s) => isMagicMissile(s));
+  },
 
-  const hit = result === "success" || result === "partial";
-  let heat = ctx.magic ? Math.max(0, (Number(ctx.heatAtRoll) || 0) - 1) : getHeat(actor);
-  let count = getCount(actor);
-  const notes = [];
+  // 과열 1당 마탄 판정 -1
+  preRoll({ actor, spell }) {
+    if (!getTunerItem(actor) || !isMagicMissile(spell)) return 0;
+    return -getHeat(actor);
+  },
 
-  if (ctx.discharge) {
-    const n = Number(ctx.discharge);
-    count -= n;
-    if (hit) {
-      const dice = n / 2;
-      heat += dice;
-      await setSpellDamageBonus(actor, `${dice}d4`);
-      const form = n >= 4 ? "일직선 관통 광선(경로상 대상 전원)" : "단일 대상 강화 마탄";
-      notes.push(`방출 ${n}: 마탄 피해 +${dice}d4, ${form}`);
-      if (ctx.piercing) notes.push("약점을 파악한 마법적 존재 대상 — 이 피해는 방어를 무시합니다");
+  async resolved({ actor, spell, result }) {
+    const tuner = getTunerItem(actor);
+    if (!tuner || !isMagicMissile(spell)) return;
+
+    const ctx = getContext(actor) ?? {};
+    const hit = result === "success" || result === "partial";
+    let heat = Math.max(0, getHeat(actor) - 1);
+    let count = getCount(actor);
+    const notes = [];
+
+    if (ctx.discharge && !ctx.result) {
+      const n = Number(ctx.discharge);
+      count -= n;
+      if (hit) {
+        const dice = n / 2;
+        heat += dice;
+        await setSpellDamageBonus(actor, `${dice}d4`);
+        const form = n >= 4 ? "일직선 관통 광선(경로상 대상 전원)" : "단일 대상 강화 마탄";
+        notes.push(`방출 ${n}: 마탄 피해 +${dice}d4, ${form}`);
+        if (ctx.piercing) notes.push("약점을 파악한 마법적 존재 대상 — 이 피해는 방어를 무시합니다");
+        setContext(actor, { ...ctx, result });
+      } else {
+        notes.push(`방출 ${n}: 실패 — 카운트만 소모되고 과열은 쌓이지 않습니다`);
+        clearContext(actor);
+      }
     } else {
-      await clearOurSpellDamageBonus(actor);
-      notes.push(`방출 ${n}: 실패 — 카운트만 소모되고 과열은 쌓이지 않습니다`);
+      const gain = result === "success" ? 3 : result === "partial" ? 1 : 0;
+      if (gain) notes.push(`잔류 마력 +${gain}`);
+      count += gain;
+      clearContext(actor);
     }
-  }
 
-  await setState(actor, { count, heat });
-  await setContext(actor, { ...ctx, result, resolved: true });
-
-  if (ctx.magic || ctx.discharge) {
+    await setState(actor, { count, heat });
     notes.push(`잔류 마력 ${count} · 과열 ${heat}`);
     announceActionApplied(actor, tuner.name, notes.join(" / "));
   }
-}
-
-function onCreateChatMessage(message, options, userId) {
-  if (game.system.id !== "dungeonworld") return;
-  if (userId !== game.user.id) return;
-  const info = getMoveCardInfo(message);
-  if (!info?.actor) return;
-  const { actor, title, originalTitle, result } = info;
-  const tuner = getTunerItem(actor);
-  if (!tuner) return;
-
-  if (titleMatches(title, originalTitle, castNames())) {
-    onCastResult(actor, tuner, result);
-  }
-}
+};
 
 // 방출 피해 카드에 "방어 무시"를 붙인다(관통 파워업). dw-automation의 주문
 // 피해 카드는 dwauto-raw-tags 문단의 태그로 방어 무시 여부를 전달한다.
@@ -337,83 +296,12 @@ function onPreCreateChatMessage(message, data, options, userId) {
   const actor = game.actors.get(message.speaker?.actor);
   if (!actor) return;
   const ctx = getContext(actor);
-  if (!ctx?.discharge || !ctx.piercing || !ctx.resolved || ctx.piercingApplied) return;
-  if (!(ctx.result === "success" || ctx.result === "partial")) return;
-  if (content.includes("ignores armor")) return;
-  const tagged = content.replace(/(<\/h3>)/, `$1<p class="dwauto-raw-tags">ignores armor</p>`);
-  message.updateSource({ content: tagged });
-  setContext(actor, { ...ctx, piercingApplied: true });
-}
-
-// ---- 주문 고르기 창(dw-automation Cast a Spell) ----
-
-function findActorForSpellIds(ids) {
-  for (const actor of game.actors) {
-    if (!actor.isOwner) continue;
-    if (!getTunerItem(actor)) continue;
-    if (ids.some((id) => actor.items.has(id))) return actor;
+  if (!ctx?.discharge || !ctx.result) return;
+  if (ctx.piercing && !content.includes("ignores armor")) {
+    const tagged = content.replace(/(<\/h3>)/, `$1<p class="dwauto-raw-tags">ignores armor</p>`);
+    message.updateSource({ content: tagged });
   }
-  return null;
-}
-
-function onRenderSpellChoice(app, element) {
-  if (game.system.id !== "dungeonworld") return;
-  const root = element instanceof HTMLElement ? element : element?.[0];
-  const select = root?.querySelector?.('select[name="spell"]');
-  if (!select) return;
-
-  const ids = [...select.options].map((o) => o.value);
-  const actor = findActorForSpellIds(ids);
-  if (!actor) return;
-  // 이 창은 판정 카드가 뜨자마자 열리므로, 우리 결과 처리(onCastResult)가
-  // 아직 끝나지 않았을 수 있다. 결과는 확인 버튼을 누르는 시점에 읽는다.
-  const ctx = getContext(actor);
-  if (!ctx) return;
-
-  // 마탄으로 선언했거나 방출 중이면 마탄을 미리 골라 둔다
-  if (ctx.magic || ctx.discharge) {
-    const mm = [...select.options].find((o) => isMagicMissile(actor.items.get(o.value)));
-    if (mm) select.value = mm.value;
-  }
-
-  const okButton = root.querySelector('button[data-action="ok"]') ?? root.querySelector('button[data-button="ok"]') ?? root.querySelector("button.dialog-button.ok");
-  if (!okButton || okButton.dataset.nomalsTuner) return;
-  okButton.dataset.nomalsTuner = "1";
-  okButton.addEventListener(
-    "click",
-    () => {
-      const spell = actor.items.get(select.value);
-      onSpellChosen(actor, spell);
-    },
-    { capture: true }
-  );
-}
-
-async function onSpellChosen(actor, spell) {
-  let ctx = getContext(actor);
-  for (let i = 0; i < 20 && ctx && !ctx.resolved; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    ctx = getContext(actor);
-  }
-  if (!ctx?.resolved || ctx.spellChosen) return;
-  await setContext(actor, { ...ctx, spellChosen: true });
-  const tuner = getTunerItem(actor);
-  if (!tuner) return;
-
-  if (ctx.discharge) {
-    if (!isMagicMissile(spell)) {
-      await clearOurSpellDamageBonus(actor);
-      ui.notifications.warn("방출은 마탄에만 붙습니다 — 이번 방출 추가 피해는 취소했습니다.");
-    }
-    return;
-  }
-
-  if (!isMagicMissile(spell)) return;
-  const gain = ctx.result === "success" ? 3 : ctx.result === "partial" ? 1 : 0;
-  if (!gain) return;
-  const next = getCount(actor) + gain;
-  await setState(actor, { count: next });
-  announceActionApplied(actor, tuner.name, `잔류 마력 +${gain} → ${next}`);
+  clearContext(actor);
 }
 
 // ---- 시트 배지 ----
@@ -477,11 +365,21 @@ function onUpdateItem(item) {
 }
 
 export function registerArcaneTuner() {
-  Hooks.on("createChatMessage", onCreateChatMessage);
   Hooks.on("preCreateChatMessage", onPreCreateChatMessage);
-  Hooks.on("renderDialogV2", onRenderSpellChoice);
-  Hooks.on("renderDialog", onRenderSpellChoice);
   Hooks.on("renderActorSheet", onRenderActorSheet);
   Hooks.on("updateActor", onUpdateActor);
   Hooks.on("updateItem", onUpdateItem);
+  Hooks.once("ready", () => {
+    // dw-automation이 ready에서 API를 노출하므로, 순서가 늦으면 한 번 더 시도한다
+    const tryRegister = () => {
+      const register = game.modules.get(DW_AUTOMATION_MODULE_ID)?.api?.registerSpellCastHandler;
+      if (typeof register !== "function") return false;
+      register(spellCastHandler);
+      return true;
+    };
+    if (tryRegister()) return;
+    setTimeout(() => {
+      if (!tryRegister()) console.warn("nomals-dw-homebrew-automation | dw-automation에 registerSpellCastHandler가 없어 앱솔랩스 튜너의 마탄 연동이 꺼집니다(dw-automation을 업데이트하세요).");
+    }, 1000);
+  });
 }
