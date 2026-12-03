@@ -6,6 +6,7 @@ import { registerPendingDamageBonusConsumer } from "./lib/pending-damage-bonus.j
 import { registerSettingsTabs } from "./lib/settings-tabs.js";
 import { registerClassAutomationFeatures } from "./lib/class-automation.js";
 import { registerGmFogVisibility } from "./features/gm-fog-visibility.js";
+import { registerArcaneTuner } from "./features/arcane-tuner.js";
 
 Hooks.once("init", () => {
   registerSettings();
@@ -47,3 +48,4 @@ registerPendingDamageBonusConsumer();
 registerParalysisTokenMagicSync();
 registerClassAutomationFeatures();
 registerGmFogVisibility();
+registerArcaneTuner();

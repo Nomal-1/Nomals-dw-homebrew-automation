@@ -14,6 +14,7 @@
 // "접근전 판정에 딸려오는 후속 선택"이라 판정 자체가 없어서, 대신 캐스케이드
 // 확인(라이드 더 라이트닝 → 다이어 에클라)으로 어느 걸 쓸지 고르고, 라이드
 // 더 라이트닝의 +1d8은 이어서 굴릴 "기본 접근전 데미지"에 수정치로 예약된다.
+import { handleTunerRoll } from "./arcane-tuner.js";
 import { MODULE_ID, SETTINGS } from "../constants.js";
 import { getMoveCardInfo, announceActionApplied, promptActorTarget, isMoveItemDisabled } from "../lib/dw-api.js";
 import { applyParalysis } from "../lib/status-effects.js";
@@ -101,6 +102,12 @@ async function applyParalysisWithTarget(actor, moveName, { rollBonus = false } =
 // 호출된다. ----
 async function wrappedRoll(wrapped, ...args) {
   if (!this.actor || this.type !== "move") return wrapped(...args);
+
+  // 앱솔랩스 튜너(features/arcane-tuner.js)도 같은 대상을 써야 하므로 이 단일
+  // wrapper 안에서 먼저 처리한다. 길티기어 설정과는 무관하게 동작한다.
+  const tuner = await handleTunerRoll(this, wrapped, args);
+  if (tuner.handled) return tuner.value;
+
   if (game.system.id !== "dungeonworld" || !isGuiltyGearEnabled()) return wrapped(...args);
 
   const actor = this.actor;
