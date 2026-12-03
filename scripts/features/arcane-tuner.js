@@ -124,8 +124,21 @@ function getContext(actor) {
   return ctx;
 }
 
+// setFlag은 객체를 기존 값에 병합하므로, 이전 판정의 result/resolved 같은
+// 키가 남지 않도록 모든 키를 항상 명시해서 쓴다.
+const CONTEXT_DEFAULTS = {
+  discharge: 0,
+  piercing: false,
+  magic: false,
+  heatAtRoll: 0,
+  result: null,
+  resolved: false,
+  spellChosen: false,
+  piercingApplied: false
+};
+
 async function setContext(actor, ctx) {
-  await actor.setFlag(MODULE_ID, CONTEXT_FLAG, { ...ctx, at: Date.now() });
+  await actor.setFlag(MODULE_ID, CONTEXT_FLAG, { ...CONTEXT_DEFAULTS, ...ctx, at: Date.now() });
 }
 
 async function clearContext(actor) {
@@ -375,8 +388,10 @@ function onRenderSpellChoice(app, element) {
   const ids = [...select.options].map((o) => o.value);
   const actor = findActorForSpellIds(ids);
   if (!actor) return;
+  // 이 창은 판정 카드가 뜨자마자 열리므로, 우리 결과 처리(onCastResult)가
+  // 아직 끝나지 않았을 수 있다. 결과는 확인 버튼을 누르는 시점에 읽는다.
   const ctx = getContext(actor);
-  if (!ctx?.resolved) return;
+  if (!ctx) return;
 
   // 마탄으로 선언했거나 방출 중이면 마탄을 미리 골라 둔다
   if (ctx.magic || ctx.discharge) {
@@ -398,7 +413,11 @@ function onRenderSpellChoice(app, element) {
 }
 
 async function onSpellChosen(actor, spell) {
-  const ctx = getContext(actor);
+  let ctx = getContext(actor);
+  for (let i = 0; i < 20 && ctx && !ctx.resolved; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    ctx = getContext(actor);
+  }
   if (!ctx?.resolved || ctx.spellChosen) return;
   await setContext(actor, { ...ctx, spellChosen: true });
   const tuner = getTunerItem(actor);
