@@ -13,8 +13,7 @@
 //   판정 -1, 마탄을 시전할 때마다 판정 후 1씩 줄어든다.
 // - 파워업(처음엔 꺼져 있고 GM이 튜너 액션의 배지로 켠다):
 //   관통 — 약점을 파악한 마법적 존재에게 방출하면 그 피해가 방어를 무시.
-//   분석 — 무력화된 마법적 존재에 손을 대고 상황 파악을 하면 +1, 서로 다른
-//          개체 3마리(숙달 시 1마리)를 조사하면 그 종의 약점·특징 하나 공개.
+//   ([분석]은 튜너와 별개의 독립 액션으로 따로 만든다.)
 //
 // 주문 시전 이후의 흐름(주문 고르기, 피해 굴림)은 dw-automation의 Cast a
 // Spell 자동화가 담당한다. 이 파일은 그 앞뒤(판정 보정, 결과 카드, 주문
@@ -26,13 +25,10 @@ import { getMoveCardInfo, announceActionApplied, getOrCreateTagsContainer, isMov
 export const TUNER_NAMES = ["앱솔랩스 튜너", "아케인셰이드 튜너"];
 const TUNER_FLAG = "arcaneTuner"; // 아이템 플래그: true면 이름과 무관하게 튜너로 본다
 const POWERUP_PIERCING = "tunerPiercing";
-const POWERUP_ANALYSIS = "tunerAnalysis";
-const POWERUP_ANALYSIS_MASTERY = "tunerAnalysisMastery";
 
 const COUNT_FLAG = "tunerCount";
 const HEAT_FLAG = "tunerHeat";
 const CONTEXT_FLAG = "tunerCastContext";
-const ANALYSIS_FLAG = "tunerAnalysisLog"; // { [종 이름]: [조사한 개체 id...] }
 
 const CONTEXT_TTL_MS = 3 * 60 * 1000;
 const DISCHARGE_OPTIONS = [2, 4, 6];
@@ -41,7 +37,6 @@ const SPELL_BONUS_SOURCE = "앱솔랩스 튜너 방출";
 
 const MAGIC_MISSILE_NAMES = ["마탄", "Magic Missile"];
 const DEFAULT_CAST_NAMES = ["주문 시전", "Cast A Spell", "Cast a Spell"];
-const DEFAULT_DISCERN_NAMES = ["상황 파악", "Discern Realities"];
 
 // ---- 이름 판별 ----
 
@@ -70,10 +65,6 @@ function titleMatches(title, originalTitle, names) {
 
 function castNames() {
   return dwAutomationList("castSpellMoveNames", DEFAULT_CAST_NAMES);
-}
-
-function discernNames() {
-  return dwAutomationList("discernRealitiesMoveNames", DEFAULT_DISCERN_NAMES);
 }
 
 function isMagicMissile(spell) {
@@ -284,20 +275,6 @@ export async function handleTunerRoll(item, wrapped, args) {
     return { handled: false };
   }
 
-  // 3) 상황 파악: [분석] 파워업
-  if (powerUp(tuner, POWERUP_ANALYSIS) && nameMatches(item, discernNames())) {
-    const bonus = await promptAnalysis(actor, tuner);
-    if (bonus > 0) {
-      const original = item.system.rollMod;
-      item.system.rollMod = (Number(original) || 0) + bonus;
-      try {
-        return { handled: true, value: await wrapped(...args) };
-      } finally {
-        item.system.rollMod = original;
-      }
-    }
-  }
-
   return { handled: false };
 }
 
@@ -439,44 +416,6 @@ async function onSpellChosen(actor, spell) {
   announceActionApplied(actor, tuner.name, `잔류 마력 +${gain} → ${next}`);
 }
 
-// ---- [분석] 파워업 ----
-
-async function promptAnalysis(actor, tuner) {
-  const target = [...game.user.targets][0];
-  const targetName = target?.actor?.name ?? target?.name ?? "";
-  let speciesInput = targetName;
-  const yes = await foundry.applications.api.DialogV2.confirm({
-    window: { title: `${tuner.name} — [분석]` },
-    content: `
-      <p>무력화된(마비·기절·절명 등) 마법적 존재에 직접 손을 대고 조사하나요? 예를 고르면 이 판정에 +1.</p>
-      <div class="form-group"><label>종 이름</label><input type="text" name="species" value="${foundry.utils.escapeHTML?.(targetName) ?? targetName}"></div>
-      <p class="hint">${target ? "지금 타겟한 토큰을 이 개체로 기록합니다." : "토큰을 타겟해 두면 같은 개체를 두 번 세지 않습니다."}</p>
-    `,
-    yes: {
-      callback: (event, button) => {
-        speciesInput = String(button.form?.elements?.species?.value ?? "").trim();
-        return true;
-      }
-    },
-    rejectClose: false
-  });
-  if (!yes) return 0;
-
-  const species = speciesInput || targetName || "이름 없는 종";
-  const individual = target?.document?.uuid ?? target?.id ?? `manual-${Date.now()}`;
-  const log = foundry.utils.deepClone(actor.getFlag(MODULE_ID, ANALYSIS_FLAG) ?? {});
-  const seen = new Set(log[species] ?? []);
-  seen.add(individual);
-  log[species] = [...seen];
-  await actor.setFlag(MODULE_ID, ANALYSIS_FLAG, log);
-
-  const need = powerUp(tuner, POWERUP_ANALYSIS_MASTERY) ? 1 : 3;
-  const notes = [`[분석] +1 · ${species} 조사 ${seen.size}/${need}`];
-  if (seen.size >= need) notes.push("판정 없이 이 종의 약점이나 특징 하나가 공개됩니다(GM)");
-  announceActionApplied(actor, tuner.name, notes.join(" / "));
-  return 1;
-}
-
 // ---- 시트 배지 ----
 
 function badge(cls, text, title, on) {
@@ -514,11 +453,7 @@ function onRenderActorSheet(app, html) {
   }
 
   if (!game.user.isGM) return;
-  const toggles = [
-    [POWERUP_PIERCING, "관통"],
-    [POWERUP_ANALYSIS, "분석"],
-    [POWERUP_ANALYSIS_MASTERY, "분석 숙달"]
-  ];
+  const toggles = [[POWERUP_PIERCING, "관통"]];
   for (const [key, label] of toggles) {
     const on = powerUp(tuner, key);
     const $b = badge("nomals-tuner-badge", `${label} ${on ? "켜짐" : "꺼짐"}`, "GM 전용: 파워업 켜기/끄기", on);
