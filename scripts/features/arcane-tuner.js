@@ -227,8 +227,9 @@ export async function handleTunerRoll(item, wrapped, args) {
     return { handled: true, value: await castMove.roll() };
   } finally {
     // 주문 고르기에서 취소하면 판정 없이 끝난다 — 방출도 없던 일로 한다.
+    // (판정을 굴렸으면 결과 처리는 채팅 카드 쪽에서 이어지므로 건드리지 않는다)
     const ctx = getContext(actor);
-    if (ctx && !ctx.result) clearContext(actor);
+    if (ctx && !ctx.rolled) clearContext(actor);
   }
 }
 
@@ -246,6 +247,8 @@ const spellCastHandler = {
   // 과열 1당 마탄 판정 -1
   preRoll({ actor, spell }) {
     if (!getTunerItem(actor) || !isMagicMissile(spell)) return 0;
+    const ctx = getContext(actor);
+    if (ctx?.discharge && !ctx.result) setContext(actor, { ...ctx, rolled: true });
     return -getHeat(actor);
   },
 
