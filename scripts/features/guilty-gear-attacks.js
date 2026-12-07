@@ -16,8 +16,8 @@
 // 더 라이트닝의 +1d8은 이어서 굴릴 "기본 접근전 데미지"에 수정치로 예약된다.
 import { handleTunerRoll } from "./arcane-tuner.js";
 import { MODULE_ID, SETTINGS } from "../constants.js";
-import { getMoveCardInfo, announceActionApplied, promptActorTarget, isMoveItemDisabled } from "../lib/dw-api.js";
-import { applyParalysis } from "../lib/status-effects.js";
+import { getMoveCardInfo, announceActionApplied, isMoveItemDisabled } from "../lib/dw-api.js";
+import { chooseParalysisTarget } from "../lib/paralysis-target.js";
 import { grantPendingWeaponDamageBonus } from "../lib/pending-damage-bonus.js";
 import { promptFaultlessDefenseBonus } from "./guilty-gear-defense.js";
 import {
@@ -77,20 +77,40 @@ async function rollBonusDamage(actor, moveName, target) {
 }
 
 async function applyParalysisWithTarget(actor, moveName, { rollBonus = false } = {}) {
-  const target = await promptActorTarget(actor, {
-    title: moveName,
-    label: game.i18n.localize("NOMALS_DW_HOMEBREW.GuiltyGear.ParalysisTargetLabel"),
-    excludeSelf: false
-  });
-  if (!target) return;
+  const target = await chooseParalysisTarget(actor, moveName);
+  if (!target) return null;
 
-  focusTarget(target);
-  await applyParalysis(target);
-  announceActionApplied(actor, moveName, game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.ParalysisApplied", { target: target.name }));
+  if (target instanceof Actor) focusTarget(target);
+  if (rollBonus && target instanceof Actor) await rollBonusDamage(actor, moveName, target);
+  return target;
+}
 
-  if (rollBonus) {
-    await rollBonusDamage(actor, moveName, target);
+// 다이어 에클라/라이드 더 라이트닝을 실제로 쓴다: 게이지 확인 → 대상 고르기 →
+// (대상이 정해졌을 때만) 게이지 소비 → 라이드면 다음 무기 피해 +1d8 예약.
+// 예전에는 게이지를 먼저 깎고 대상을 골라서, 대상 창을 닫으면 게이지만 날아갔다.
+async function useMeleeFollowUp(actor, flavor) {
+  const cost = flavor === "ride" ? getEnhancedTechniqueCost(actor, BASE_GAUGE_COST) : getBaseTechniqueCost(actor, BASE_GAUGE_COST);
+  if (cost > 0 && getGauge(actor) < cost) {
+    ui.notifications.warn(game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeInsufficient", { name: actor.name, cost }));
+    return false;
   }
+
+  const moveName = flavor === "ride" ? RIDE_THE_LIGHTNING_MOVE_NAME : DIRE_ECLAIR_MOVE_NAME;
+  const target = await applyParalysisWithTarget(actor, moveName);
+  if (!target) return false;
+
+  if (cost > 0 && !(await trySpendGauge(actor, cost))) {
+    ui.notifications.warn(game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeInsufficient", { name: actor.name, cost }));
+    return false;
+  }
+  if (cost > 0) {
+    announceActionApplied(actor, moveName, game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeSpent", { cost, gauge: getGauge(actor) }));
+  }
+  if (flavor === "ride") {
+    await grantPendingWeaponDamageBonus(actor, "1d8");
+    announceActionApplied(actor, RIDE_THE_LIGHTNING_MOVE_NAME, game.i18n.localize("NOMALS_DW_HOMEBREW.GuiltyGear.PendingDamageBonusApplied"));
+  }
+  return true;
 }
 
 // ---- 판정 직전 개입: 스턴엣지/세이크리드 엣지 게이지 게이트 + 폴트리스
@@ -124,8 +144,23 @@ async function wrappedRoll(wrapped, ...args) {
       return undefined;
     }
 
-    if (cost > 0) await trySpendGauge(actor, cost);
+    if (cost > 0) {
+      await trySpendGauge(actor, cost);
+      announceActionApplied(actor, this.name, game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeSpent", { cost, gauge: getGauge(actor) }));
+    }
     return wrapped(...args);
+  }
+
+  // 다이어 에클라/라이드 더 라이트닝은 판정이 없는 기술이라, 시트에서 눌렀을 때
+  // 바로 쓰게 한다(세션 1에서 눌러도 아무 일이 없어 GM이 게이지를 손으로 깎음).
+  // 액션 카드는 그대로 채팅에 올린다.
+  const isDireEclair = this.name === DIRE_ECLAIR_MOVE_NAME;
+  const isRide = this.name === RIDE_THE_LIGHTNING_MOVE_NAME;
+  const eclairNever = isDireEclair && getAskMode(actor, DIRE_ECLAIR_ASK_MODE_FLAG, "ask") === "never";
+  if ((isDireEclair && !eclairNever) || isRide) {
+    const result = await wrapped(...args);
+    await useMeleeFollowUp(actor, isRide ? "ride" : "eclair");
+    return result;
   }
 
   // 폴트리스 디펜스: "방어" 판정이면 게이지를 소비한 만큼 이번 판정에
@@ -262,21 +297,7 @@ function buildMeleeFlavorOptions(actor) {
 }
 
 async function commitMeleeFlavor(actor, flavor) {
-  const cost = flavor === "ride" ? getEnhancedTechniqueCost(actor, BASE_GAUGE_COST) : getBaseTechniqueCost(actor, BASE_GAUGE_COST);
-  if (cost > 0 && getGauge(actor) < cost) {
-    ui.notifications.warn(game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeInsufficient", { name: actor.name, cost }));
-    return false;
-  }
-
-  if (cost > 0) await trySpendGauge(actor, cost);
-  if (flavor === "ride") {
-    await grantPendingWeaponDamageBonus(actor, "1d8");
-    announceActionApplied(actor, RIDE_THE_LIGHTNING_MOVE_NAME, game.i18n.localize("NOMALS_DW_HOMEBREW.GuiltyGear.PendingDamageBonusApplied"));
-  }
-
-  const moveName = flavor === "ride" ? RIDE_THE_LIGHTNING_MOVE_NAME : DIRE_ECLAIR_MOVE_NAME;
-  await applyParalysisWithTarget(actor, moveName, { rollBonus: false });
-  return true;
+  return useMeleeFollowUp(actor, flavor);
 }
 
 function injectMeleeFlavorSelect(html, actor) {

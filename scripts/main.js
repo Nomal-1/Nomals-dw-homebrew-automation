@@ -7,11 +7,13 @@ import { registerSettingsTabs } from "./lib/settings-tabs.js";
 import { registerClassAutomationFeatures } from "./lib/class-automation.js";
 import { registerGmFogVisibility } from "./features/gm-fog-visibility.js";
 import { registerArcaneTuner } from "./features/arcane-tuner.js";
+import { registerParalysisTargetQuery } from "./lib/paralysis-target.js";
 
 Hooks.once("init", () => {
   registerSettings();
   registerParalysisStatusEffect();
   registerSettingsTabs();
+  registerParalysisTargetQuery();
 });
 
 // dw-automation이 활성화돼 있는지는 여기서 안내만 하고(사용자에게 켜져

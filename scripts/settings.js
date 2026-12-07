@@ -48,6 +48,17 @@ export function registerSettings() {
     default: "길티기어"
   });
 
+  // 레벨업 창에 "길티기어 배우기"를 띄울 캐릭터. 길티기어는 이 캠페인의 특정 PC
+  // 전용 홈브루라 다른 PC(세션 1의 버틀러)에게 뜨면 안 된다. 비우면 모두에게 뜬다.
+  game.settings.register(MODULE_ID, SETTINGS.GUILTY_GEAR_LEARNER_NAMES, {
+    name: "NOMALS_DW_HOMEBREW.GuiltyGear.LearnerNames",
+    hint: "NOMALS_DW_HOMEBREW.GuiltyGear.LearnerNamesHint",
+    scope: "world",
+    config: true,
+    type: String,
+    default: "카이 키스크"
+  });
+
   game.settings.register(MODULE_ID, SETTINGS.STRIVE_MOVE_NAMES, {
     name: "NOMALS_DW_HOMEBREW.Settings.StriveMoveNames.Name",
     hint: "NOMALS_DW_HOMEBREW.Settings.StriveMoveNames.Hint",

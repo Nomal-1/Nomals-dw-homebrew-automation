@@ -10,6 +10,7 @@ export const DW_AUTOMATION_MODULE_ID = "dw-automation";
 export const SETTINGS = {
   ENABLE_GUILTY_GEAR_ASSISTANT: "enableGuiltyGearAssistant",
   GUILTY_GEAR_MOVE_NAMES: "guiltyGearMoveNames",
+  GUILTY_GEAR_LEARNER_NAMES: "guiltyGearLearnerNames",
   STRIVE_MOVE_NAMES: "striveMoveNames",
   STRIVE_REQUIRED_LEVEL: "striveRequiredLevel",
   GUILTY_GEAR_MELEE_MOVE_NAMES: "guiltyGearMeleeMoveNames",

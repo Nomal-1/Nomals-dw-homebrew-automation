@@ -63,24 +63,53 @@ export async function ensureGaugeInitialized(actor) {
   await actor.update(changes);
 }
 
-export async function setGauge(actor, value) {
-  const clamped = Math.max(0, Math.min(GAUGE_MAX, Math.round(Number(value) || 0)));
-  await actor.update({ [`${GAUGE_PATH}.value`]: clamped });
+// 게이지를 바꾸는 일은 액터마다 한 줄로 세워서 하나씩 처리한다. 피해 두 번이
+// 거의 동시에 들어오는 식으로 여러 갱신이 겹치면, 앞 갱신이 끝나기 전에 뒤
+// 갱신이 옛 값을 읽어 결과가 어긋날 수 있기 때문이다(세션 1에서 게이지가
+// 안내와 다르게 오른 원인 후보).
+const gaugeQueues = new Map();
+
+function queueGaugeOp(actor, op) {
+  const key = actor.uuid;
+  const previous = gaugeQueues.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(op);
+  gaugeQueues.set(key, next);
+  next.finally(() => {
+    if (gaugeQueues.get(key) === next) gaugeQueues.delete(key);
+  });
+  return next;
+}
+
+async function writeGauge(actor, value) {
+  const clamped = Math.max(0, Math.min(getGaugeMax(actor), Math.round(Number(value) || 0)));
+  if (clamped !== getGauge(actor)) await actor.update({ [`${GAUGE_PATH}.value`]: clamped });
   return clamped;
 }
 
-export async function addGauge(actor, amount) {
-  return setGauge(actor, getGauge(actor) + amount);
+export function setGauge(actor, value) {
+  return queueGaugeOp(actor, () => writeGauge(actor, value));
+}
+
+// 실제로 바뀐 양과 새 값을 함께 돌려준다({ next, delta }) — 안내 문구가 실제
+// 변화와 어긋나지 않게 하려고.
+export function addGauge(actor, amount) {
+  return queueGaugeOp(actor, async () => {
+    const before = getGauge(actor);
+    const next = await writeGauge(actor, before + amount);
+    return { next, delta: next - before };
+  });
 }
 
 // amount가 현재 게이지보다 많으면 소비하지 않고 false를 돌려준다(호출부가
 // "게이지 부족" 안내를 하도록). 실제로 깎였으면 true.
-export async function trySpendGauge(actor, amount) {
-  const current = getGauge(actor);
-  if (amount <= 0) return true;
-  if (current < amount) return false;
-  await setGauge(actor, current - amount);
-  return true;
+export function trySpendGauge(actor, amount) {
+  return queueGaugeOp(actor, async () => {
+    if (amount <= 0) return true;
+    const current = getGauge(actor);
+    if (current < amount) return false;
+    await writeGauge(actor, current - amount);
+    return true;
+  });
 }
 
 // 드래곤 인스톨(용의 각성) 발동 여부. HP <= 최대치의 30%(반올림) + 게이지가

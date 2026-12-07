@@ -134,55 +134,59 @@ function onCreateChatMessageGaugeGain(message, options, userId) {
 
   const threshold = Number(game.settings.get(MODULE_ID, SETTINGS.GAUGE_GAIN_MELEE_THRESHOLD)) || 7;
   if (!Number.isFinite(rollTotal) || rollTotal < threshold) return;
-  if (getGauge(actor) >= getGaugeMax(actor)) return;
-
-  addGauge(actor, 1).then((next) => {
+  addGauge(actor, 1).then(({ next, delta }) => {
+    if (delta <= 0) return; // 이미 가득 참
     announceActionApplied(actor, GUILTY_GEAR_MOVE_NAME, game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeGained", { gauge: next }));
   });
 }
 
-// HP 변화 관찰용 스냅샷. preUpdateActor(취소될 수도 있는 "제안된" 갱신)가
-// 아니라 updateActor(실제로 반영이 끝난 뒤)에서 판단해야, 하트리거의 무효화
-// 선택으로 결국 피해를 하나도 안 받은 경우까지 게이지를 잘못 주는 일이
-// 없다(하트리거는 preUpdateActor에서 원래 갱신을 취소했다가 나중에 다시
-// 반영하므로, 실제로 persist된 순간만 봐야 한다).
-const pendingHpSnapshot = new Map();
+// HP가 줄었는지 판단하려면 "바뀌기 직전 HP"가 필요하다. 예전에는 preUpdateActor
+// 에서 액터별 Map에 적어 두고 updateActor에서 꺼냈는데, 갱신이 취소되거나
+// 값이 그대로라 updateActor가 끝내 불리지 않으면 그 기록이 남아 있다가
+// 한참 뒤 회복(연고 등) 때 "피해"로 잘못 계산됐다(세션 1의 00:41 게이지 +1).
+// 이제는 모든 클라이언트가 캐릭터의 마지막 HP를 늘 들고 있다가(접속 직후 한 번
+// 채우고, HP가 바뀔 때마다 갱신) 그 값과 비교한다. 실제로 반영된 갱신만
+// updateActor를 부르므로, 취소된 갱신이 흔적을 남기지 않는다.
+const lastKnownHp = new Map();
 
-function onPreUpdateActorSnapshot(actor, changes) {
-  if (game.system.id !== "dungeonworld") return;
-  if (!isGuiltyGearEnabled()) return;
-  if (actor.type !== "character") return;
+function readHp(actor) {
+  return Number(actor.system?.attributes?.hp?.value ?? 0);
+}
 
-  const flat = foundry.utils.flattenObject(changes);
-  if (!("system.attributes.hp.value" in flat)) return;
-  if (pendingHpSnapshot.has(actor.id)) return; // 이미 같은 트랜잭션에서 기록해둠
-
-  pendingHpSnapshot.set(actor.id, Number(actor.system.attributes?.hp?.value ?? 0));
+function rememberAllCharacterHp() {
+  for (const actor of game.actors ?? []) {
+    if (actor.type === "character") lastKnownHp.set(actor.uuid, readHp(actor));
+  }
 }
 
 function onUpdateActorGaugeAndDragonInstall(actor, changes, options, userId) {
   if (game.system.id !== "dungeonworld") return;
-  if (!isGuiltyGearEnabled()) return;
   if (actor.type !== "character") return;
-  if (userId !== game.user.id) return;
 
   const flat = foundry.utils.flattenObject(changes);
-  const newHp = flat["system.attributes.hp.value"];
-  if (newHp === undefined) return;
+  const newHpRaw = flat["system.attributes.hp.value"];
+  if (newHpRaw === undefined) return;
 
-  const oldHp = pendingHpSnapshot.get(actor.id);
-  pendingHpSnapshot.delete(actor.id);
+  // 모든 클라이언트가 기록은 갱신한다(다음 비교의 기준). 처리 자체는 갱신한 사람만.
+  const oldHp = lastKnownHp.get(actor.uuid);
+  const newHp = readHp(actor);
+  lastKnownHp.set(actor.uuid, newHp);
 
-  if (hasGuiltyGear(actor) && oldHp !== undefined) {
-    const damage = oldHp - Number(newHp);
-    if (damage > 0 && getGauge(actor) < getGaugeMax(actor)) {
-      addGauge(actor, 1).then((next) => {
-        announceActionApplied(actor, GUILTY_GEAR_MOVE_NAME, game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeGainedFromDamage", { gauge: next }));
-      });
-    }
+  if (!isGuiltyGearEnabled()) return;
+  if (userId !== game.user.id) return;
+
+  if (hasGuiltyGear(actor) && Number.isFinite(oldHp) && oldHp - newHp > 0) {
+    addGauge(actor, 1).then(({ next, delta }) => {
+      if (delta <= 0) return; // 이미 가득 참
+      announceActionApplied(actor, GUILTY_GEAR_MOVE_NAME, game.i18n.format("NOMALS_DW_HOMEBREW.GuiltyGear.GaugeGainedFromDamage", { gauge: next }));
+    });
   }
 
   maybeToggleDragonInstall(actor).then(() => syncGuiltyGearTokenFx(actor));
+}
+
+function onCreateActorRememberHp(actor) {
+  if (actor.type === "character") lastKnownHp.set(actor.uuid, readHp(actor));
 }
 
 // 드래곤 인스톨: HP <= 최대치의 30%(반올림) + 게이지 5(가득) → 자동 발동.
@@ -352,7 +356,10 @@ function buildLevelUpSection(actor) {
   const rows = [];
 
   if (!hasGuiltyGear(actor)) {
-    rows.push({ name: GUILTY_GEAR_MOVE_NAME, key: "guiltyGear" });
+    const learners = splitCommaList(SETTINGS.GUILTY_GEAR_LEARNER_NAMES);
+    if (learners.length === 0 || learners.includes(actor.name)) {
+      rows.push({ name: GUILTY_GEAR_MOVE_NAME, key: "guiltyGear" });
+    }
   } else {
     const striveNames = splitCommaList(SETTINGS.STRIVE_MOVE_NAMES);
     const alreadyHasStrive = actor.items.some((i) => i.type === "move" && striveNames.includes(i.name));
@@ -433,7 +440,8 @@ function onRenderActorSheetTrackLevelUp(app, html) {
 export function registerGuiltyGearCore() {
   Hooks.on("createItem", onCreateItem);
   Hooks.on("createChatMessage", onCreateChatMessageGaugeGain);
-  Hooks.on("preUpdateActor", onPreUpdateActorSnapshot);
+  Hooks.once("ready", rememberAllCharacterHp);
+  Hooks.on("createActor", onCreateActorRememberHp);
   Hooks.on("updateActor", onUpdateActorGaugeAndDragonInstall);
   Hooks.on("updateActor", onUpdateActorGaugeChangeCheck);
   Hooks.on("renderActorSheet", onRenderActorSheet);
