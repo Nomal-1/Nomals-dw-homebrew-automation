@@ -92,14 +92,18 @@ function isParalysisEffect(effect) {
   return Boolean(effect.statuses?.has(STATUS_ID));
 }
 
+// 효과를 만들거나 지운 사람의 화면에서만 필터를 건다. 모든 클라이언트에서
+// 돌리면 그 토큰을 고칠 권한이 없는 플레이어 쪽에서 권한 오류가 난다.
 export function registerParalysisTokenMagicSync() {
-  Hooks.on("createActiveEffect", (effect) => {
+  Hooks.on("createActiveEffect", (effect, _options, userId) => {
+    if (userId !== game.user.id) return;
     if (!isParalysisEffect(effect)) return;
     const actor = effect.parent;
     if (actor instanceof Actor) applyTokenMagicParalysis(actor);
   });
 
-  Hooks.on("deleteActiveEffect", (effect) => {
+  Hooks.on("deleteActiveEffect", (effect, _options, userId) => {
+    if (userId !== game.user.id) return;
     if (!isParalysisEffect(effect)) return;
     const actor = effect.parent;
     if (actor instanceof Actor) clearTokenMagicParalysis(actor);
